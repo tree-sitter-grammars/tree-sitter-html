@@ -275,10 +275,10 @@ static const TagMapEntry TAG_TYPES_BY_TAG_NAME[] = {
 };
 
 static const TagType TAG_TYPES_NOT_ALLOWED_IN_PARAGRAPHS[] = {
-    ADDRESS,  ARTICLE,    ASIDE,  BLOCKQUOTE, DETAILS, DIV, DL,
-    FIELDSET, FIGCAPTION, FIGURE, FOOTER,     FORM,    H1,  H2,
-    H3,       H4,         H5,     H6,         HEADER,  HR,  MAIN,
-    NAV,      OL,         P,      PRE,        SECTION,
+    ADDRESS,  ARTICLE,    ASIDE,  BLOCKQUOTE, DETAILS, DIALOG, DIV, DL,
+    FIELDSET, FIGCAPTION, FIGURE, FOOTER,     FORM,    H1,     H2,  H3,
+    H4,       H5,         H6,     HEADER,     HGROUP,  HR,     MAIN, MENU,
+    NAV,      OL,         P,      PRE,        SEARCH,  SECTION, TABLE, UL,
 };
 
 #define ARRAY_LENGTH(array) (sizeof(array) / sizeof((array)[0]))
@@ -300,10 +300,16 @@ static inline bool tag_eq(const Tag *self, const Tag *other) {
     return self->type == other->type && self->name_hash == other->name_hash;
 }
 
+static inline bool is_table_section(TagType type) { return type == TBODY || type == TFOOT || type == THEAD; }
+
+// See https://html.spec.whatwg.org/multipage/syntax.html#optional-tags
 static bool tag_can_contain(const Tag *self, const Tag *other) {
     TagType child = other->type;
 
     switch (self->type) {
+        case HEAD:
+            return child != BODY;
+
         case LI:
             return child != LI;
 
@@ -320,22 +326,33 @@ static bool tag_can_contain(const Tag *self, const Tag *other) {
             return true;
 
         case COLGROUP:
-            return child == COL;
+            return child == COL || child == TEMPLATE;
 
         case RB:
         case RT:
         case RP:
-            return child != RB && child != RT && child != RP;
+            return child != RB && child != RT && child != RP && child != RTC;
+
+        case RTC:
+            return child != RB && child != RTC;
 
         case OPTGROUP:
             return child != OPTGROUP;
 
+        case OPTION:
+            return child != OPTION && child != OPTGROUP;
+
+        case THEAD:
+        case TBODY:
+        case TFOOT:
+            return !is_table_section(child);
+
         case TR:
-            return child != TR;
+            return child != TR && !is_table_section(child);
 
         case TD:
         case TH:
-            return child != TD && child != TH && child != TR;
+            return child != TD && child != TH && child != TR && !is_table_section(child);
 
         default:
             return true;

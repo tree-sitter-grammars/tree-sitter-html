@@ -107,32 +107,24 @@ static Tag scan_tag_name(TSLexer *lexer) {
 }
 
 static bool scan_comment(TSLexer *lexer) {
-    if (lexer->lookahead != '-') {
-        return false;
-    }
-    advance(lexer);
-    if (lexer->lookahead != '-') {
-        return false;
-    }
-    advance(lexer);
-
-    unsigned dashes = 0;
-    while (lexer->lookahead) {
-        switch (lexer->lookahead) {
-            case '-':
-                ++dashes;
-                break;
-            case '>':
-                if (dashes >= 2) {
-                    lexer->result_symbol = COMMENT;
-                    advance(lexer);
-                    lexer->mark_end(lexer);
-                    return true;
-                }
-            default:
-                dashes = 0;
+    for (int i = 0; i < 2; i++) {
+        if (lexer->lookahead != '-') {
+            return false;
         }
         advance(lexer);
+    }
+
+    // The opening dashes count: `<!-->` is a complete comment.
+    unsigned dashes = 2;
+    while (!lexer->eof(lexer)) {
+        int32_t c = lexer->lookahead;
+        advance(lexer);
+        if (c == '>' && dashes >= 2) {
+            lexer->result_symbol = COMMENT;
+            lexer->mark_end(lexer);
+            return true;
+        }
+        dashes = c == '-' ? dashes + 1 : 0;
     }
     return false;
 }
@@ -142,76 +134,61 @@ static bool scan_raw_text(Scanner *scanner, TSLexer *lexer) {
         return false;
     }
 
-    lexer->mark_end(lexer);
-
-    const char *end_delimiter = array_back(&scanner->tags)->type == SCRIPT ? "</SCRIPT" : "</STYLE";
-
-    unsigned delimiter_index = 0;
-    while (lexer->lookahead) {
-        if (towupper(lexer->lookahead) == end_delimiter[delimiter_index]) {
-            delimiter_index++;
-            if (delimiter_index == strlen(end_delimiter)) {
-                break;
-            }
+    bool has_text = false;
+    lexer->result_symbol = RAW_TEXT;
+    while (!lexer->eof(lexer)) {
+        if (lexer->lookahead != '<') {
             advance(lexer);
         } else {
-            delimiter_index = 0;
-            advance(lexer);
             lexer->mark_end(lexer);
+            advance(lexer);
+            if (lexer->lookahead == '/') {
+                advance(lexer);
+                Tag tag = scan_tag_name(lexer);
+                if (tag_eq(array_back(&scanner->tags), &tag) &&
+                    (iswspace(lexer->lookahead) || lexer->lookahead == '/' || lexer->lookahead == '>')) {
+                    return has_text;
+                }
+            }
         }
+        has_text = true;
     }
+    lexer->mark_end(lexer);
+    return has_text;
+}
 
-    lexer->result_symbol = RAW_TEXT;
+static bool close_implicitly(Scanner *scanner, TSLexer *lexer) {
+    (void)array_pop(&scanner->tags);
+    lexer->result_symbol = IMPLICIT_END_TAG;
     return true;
 }
 
+// Leaves the end of the token where the caller marked it.
 static bool scan_implicit_end_tag(Scanner *scanner, TSLexer *lexer) {
-    Tag *parent = scanner->tags.size == 0 ? NULL : array_back(&scanner->tags);
-
-    bool is_closing_tag = false;
-    if (lexer->lookahead == '/') {
-        is_closing_tag = true;
-        advance(lexer);
-    } else {
-        if (parent && tag_is_void(parent)) {
-            (void)array_pop(&scanner->tags);
-            lexer->result_symbol = IMPLICIT_END_TAG;
-            return true;
-        }
-    }
-
-    Tag next_tag = scan_tag_name(lexer);
-    if (next_tag.type == END_ && !lexer->eof(lexer)) {
+    if (scanner->tags.size == 0) {
         return false;
     }
-
-    if (is_closing_tag) {
-        // The tag correctly closes the topmost element on the stack
-        if (parent && tag_eq(parent, &next_tag)) {
-            return false;
-        }
-
-        // Otherwise, dig deeper and queue implicit end tags (to be nice in
-        // the case of malformed HTML)
-        for (unsigned i = scanner->tags.size; i > 0; i--) {
-            if (tag_eq(&scanner->tags.contents[i - 1], &next_tag)) {
-                (void)array_pop(&scanner->tags);
-                lexer->result_symbol = IMPLICIT_END_TAG;
-                return true;
-            }
-        }
-    } else if (
-        parent &&
-        (
-            !tag_can_contain(parent, &next_tag) ||
-            ((parent->type == HTML || parent->type == HEAD || parent->type == BODY) && lexer->eof(lexer))
-        )
-    ) {
-        (void)array_pop(&scanner->tags);
-        lexer->result_symbol = IMPLICIT_END_TAG;
-        return true;
+    if (lexer->eof(lexer)) {
+        return close_implicitly(scanner, lexer);
     }
 
+    const Tag *parent = array_back(&scanner->tags);
+    if (lexer->lookahead != '/') {
+        Tag tag = scan_tag_name(lexer);
+        return tag.type != END_ && !tag_can_contain(parent, &tag) && close_implicitly(scanner, lexer);
+    }
+
+    // An end tag also closes all elements inside the one it belongs to.
+    advance(lexer);
+    Tag tag = scan_tag_name(lexer);
+    if (tag.type == END_ || tag_eq(parent, &tag)) {
+        return false;
+    }
+    for (unsigned i = scanner->tags.size - 1; i > 0; i--) {
+        if (tag_eq(&scanner->tags.contents[i - 1], &tag)) {
+            return close_implicitly(scanner, lexer);
+        }
+    }
     return false;
 }
 
@@ -232,6 +209,7 @@ static bool scan_start_tag_name(Scanner *scanner, TSLexer *lexer) {
             lexer->result_symbol = START_TAG_NAME;
             break;
     }
+    lexer->mark_end(lexer);
     return true;
 }
 
@@ -243,9 +221,10 @@ static bool scan_end_tag_name(Scanner *scanner, TSLexer *lexer) {
     if (scanner->tags.size > 0 && tag_eq(array_back(&scanner->tags), &tag)) {
         (void)array_pop(&scanner->tags);
         lexer->result_symbol = END_TAG_NAME;
-        return true;
+    } else {
+        lexer->result_symbol = ERRONEOUS_END_TAG_NAME;
     }
-    lexer->result_symbol = ERRONEOUS_END_TAG_NAME;
+    lexer->mark_end(lexer);
     return true;
 }
 
@@ -257,55 +236,55 @@ static bool scan_self_closing_tag_delimiter(Scanner *scanner, TSLexer *lexer) {
     advance(lexer);
     (void)array_pop(&scanner->tags);
     lexer->result_symbol = SELF_CLOSING_TAG_DELIMITER;
+    lexer->mark_end(lexer);
     return true;
 }
 
 static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
-    if (valid_symbols[RAW_TEXT] && !valid_symbols[START_TAG_NAME] && !valid_symbols[END_TAG_NAME]) {
+    // All symbols are valid during error recovery.
+    bool recovering = valid_symbols[RAW_TEXT] && valid_symbols[START_TAG_NAME];
+
+    if (valid_symbols[RAW_TEXT] && !recovering) {
         return scan_raw_text(scanner, lexer);
+    }
+
+    // Implicit end tags go before the whitespace.
+    lexer->mark_end(lexer);
+
+    if (valid_symbols[IMPLICIT_END_TAG] && !recovering && scanner->tags.size > 0 &&
+        tag_is_void(array_back(&scanner->tags))) {
+        return close_implicitly(scanner, lexer);
     }
 
     while (iswspace(lexer->lookahead)) {
         skip(lexer);
     }
 
-    switch (lexer->lookahead) {
-        case '<':
-            lexer->mark_end(lexer);
-            advance(lexer);
-
-            if (lexer->lookahead == '!') {
-                advance(lexer);
-                return scan_comment(lexer);
-            }
-
-            if (valid_symbols[IMPLICIT_END_TAG]) {
-                return scan_implicit_end_tag(scanner, lexer);
-            }
-            break;
-
-        case '\0':
-            if (valid_symbols[IMPLICIT_END_TAG]) {
-                return scan_implicit_end_tag(scanner, lexer);
-            }
-            break;
-
-        case '/':
-            if (valid_symbols[SELF_CLOSING_TAG_DELIMITER]) {
-                return scan_self_closing_tag_delimiter(scanner, lexer);
-            }
-            break;
-
-        default:
-            if ((valid_symbols[START_TAG_NAME] || valid_symbols[END_TAG_NAME] ||
-                 valid_symbols[ERRONEOUS_END_TAG_NAME]) &&
-                !valid_symbols[RAW_TEXT]) {
-                return valid_symbols[START_TAG_NAME] ? scan_start_tag_name(scanner, lexer)
-                                                     : scan_end_tag_name(scanner, lexer);
-            }
+    if (lexer->eof(lexer)) {
+        return valid_symbols[IMPLICIT_END_TAG] && scan_implicit_end_tag(scanner, lexer);
     }
 
-    return false;
+    if (lexer->lookahead == '<') {
+        advance(lexer);
+        if (lexer->lookahead == '!') {
+            advance(lexer);
+            return valid_symbols[COMMENT] && scan_comment(lexer);
+        }
+        return valid_symbols[IMPLICIT_END_TAG] && scan_implicit_end_tag(scanner, lexer);
+    }
+
+    if (lexer->lookahead == '/') {
+        return valid_symbols[SELF_CLOSING_TAG_DELIMITER] && scan_self_closing_tag_delimiter(scanner, lexer);
+    }
+
+    if (recovering) {
+        return false;
+    }
+    if (valid_symbols[START_TAG_NAME]) {
+        return scan_start_tag_name(scanner, lexer);
+    }
+    return (valid_symbols[END_TAG_NAME] || valid_symbols[ERRONEOUS_END_TAG_NAME]) &&
+           scan_end_tag_name(scanner, lexer);
 }
 
 void *tree_sitter_html_external_scanner_create() {
