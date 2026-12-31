@@ -15,20 +15,16 @@
   <!--                             ^^^ tag -->
   <div onclick="tap">Hello, World</div>
   <!--                                ^ punctuation.bracket -->
-  <something:different
+  <something:different @click="count++" :value="count" @value:modelValue="newValue => count = newValue">
   <!-- <- punctuation.bracket -->
   <!-- ^^^^^^^^^^^^^^^ tag -->
-    @click="count++"
-<!--^^^^^^^ attribute -->
-<!--        ^^^^^^^ string -->
-    :value="count"
-<!--^^^^^^^ attribute -->
-<!--        ^^^^^ string -->
-    @value:modelValue="newValue => count = newValue"
-<!--^^^^^^^^^^^^^^^^^^ attribute -->
-<!--                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ string -->
-  >
-  <!-- <- punctuation.bracket -->
+  <!--                 ^^^^^^ attribute -->
+  <!--                        ^^^^^^^^^ string -->
+  <!--                                  ^^^^^^ attribute -->
+  <!--                                         ^^^^^^^ string -->
+  <!--                                                 ^^^^^^^^^^^^^^^^^ attribute -->
+  <!--                                                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ string -->
+  <!--                                                                                                 ^ punctuation.bracket -->
   </something:different>
   <!-- <- punctuation.bracket -->
   <!-- ^^^^^^^^^^^^^^^^ tag -->
