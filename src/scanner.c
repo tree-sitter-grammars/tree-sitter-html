@@ -1,4 +1,5 @@
 #include "tag.h"
+#include "tree_sitter/array.h"
 #include "tree_sitter/parser.h"
 
 #include <wctype.h>
@@ -19,94 +20,90 @@ typedef struct {
     Array(Tag) tags;
 } Scanner;
 
-#define MAX(a, b) ((a) > (b) ? (a) : (b))
-
 static inline void advance(TSLexer *lexer) { lexer->advance(lexer, false); }
 
 static inline void skip(TSLexer *lexer) { lexer->advance(lexer, true); }
 
+// Tags that do not fit in the buffer are only counted.
 static unsigned serialize(Scanner *scanner, char *buffer) {
     uint16_t tag_count = scanner->tags.size > UINT16_MAX ? UINT16_MAX : scanner->tags.size;
     uint16_t serialized_tag_count = 0;
-
-    unsigned size = sizeof(tag_count);
-    memcpy(&buffer[size], &tag_count, sizeof(tag_count));
-    size += sizeof(tag_count);
+    unsigned size = 2 * sizeof(uint16_t);
 
     for (; serialized_tag_count < tag_count; serialized_tag_count++) {
         Tag tag = scanner->tags.contents[serialized_tag_count];
-        if (tag.type == CUSTOM) {
-            unsigned name_length = tag.custom_tag_name.size;
-            if (name_length > UINT8_MAX) {
-                name_length = UINT8_MAX;
-            }
-            if (size + 2 + name_length >= TREE_SITTER_SERIALIZATION_BUFFER_SIZE) {
-                break;
-            }
-            buffer[size++] = (char)tag.type;
-            buffer[size++] = (char)name_length;
-            strncpy(&buffer[size], tag.custom_tag_name.contents, name_length);
-            size += name_length;
-        } else {
-            if (size + 1 >= TREE_SITTER_SERIALIZATION_BUFFER_SIZE) {
-                break;
-            }
-            buffer[size++] = (char)tag.type;
+        unsigned tag_size = tag.type == CUSTOM ? 1 + sizeof(tag.name_hash) : 1;
+        if (size + tag_size > TREE_SITTER_SERIALIZATION_BUFFER_SIZE) {
+            break;
         }
+        buffer[size] = (char)tag.type;
+        memcpy(&buffer[size + 1], &tag.name_hash, tag_size - 1);
+        size += tag_size;
     }
 
-    memcpy(&buffer[0], &serialized_tag_count, sizeof(serialized_tag_count));
+    memcpy(&buffer[0], &serialized_tag_count, sizeof(uint16_t));
+    memcpy(&buffer[sizeof(uint16_t)], &tag_count, sizeof(uint16_t));
     return size;
 }
 
 static void deserialize(Scanner *scanner, const char *buffer, unsigned length) {
-    for (unsigned i = 0; i < scanner->tags.size; i++) {
-        tag_free(&scanner->tags.contents[i]);
-    }
     array_clear(&scanner->tags);
+    if (length == 0) {
+        return;
+    }
 
-    if (length > 0) {
-        unsigned size = 0;
-        uint16_t tag_count = 0;
-        uint16_t serialized_tag_count = 0;
+    uint16_t serialized_tag_count, tag_count;
+    memcpy(&serialized_tag_count, &buffer[0], sizeof(uint16_t));
+    memcpy(&tag_count, &buffer[sizeof(uint16_t)], sizeof(uint16_t));
+    unsigned size = 2 * sizeof(uint16_t);
 
-        memcpy(&serialized_tag_count, &buffer[size], sizeof(serialized_tag_count));
-        size += sizeof(serialized_tag_count);
-
-        memcpy(&tag_count, &buffer[size], sizeof(tag_count));
-        size += sizeof(tag_count);
-
-        array_reserve(&scanner->tags, tag_count);
-        if (tag_count > 0) {
-            unsigned iter = 0;
-            for (iter = 0; iter < serialized_tag_count; iter++) {
-                Tag tag = tag_new();
-                tag.type = (TagType)buffer[size++];
-                if (tag.type == CUSTOM) {
-                    uint16_t name_length = (uint8_t)buffer[size++];
-                    array_reserve(&tag.custom_tag_name, name_length);
-                    tag.custom_tag_name.size = name_length;
-                    memcpy(tag.custom_tag_name.contents, &buffer[size], name_length);
-                    size += name_length;
-                }
-                array_push(&scanner->tags, tag);
-            }
-            // add zero tags if we didn't read enough, this is because the
-            // buffer had no more room but we held more tags.
-            for (; iter < tag_count; iter++) {
-                array_push(&scanner->tags, tag_new());
+    array_reserve(&scanner->tags, tag_count);
+    for (unsigned i = 0; i < tag_count; i++) {
+        Tag tag = {END_, 0};
+        if (i < serialized_tag_count) {
+            tag.type = (TagType)(uint8_t)buffer[size++];
+            if (tag.type == CUSTOM) {
+                memcpy(&tag.name_hash, &buffer[size], sizeof(tag.name_hash));
+                size += sizeof(tag.name_hash);
             }
         }
+        array_push(&scanner->tags, tag);
     }
 }
 
-static String scan_tag_name(TSLexer *lexer) {
-    String tag_name = array_new();
-    while (iswalnum(lexer->lookahead) || lexer->lookahead == '-' || lexer->lookahead == ':') {
-        array_push(&tag_name, towupper(lexer->lookahead));
+static inline bool is_letter(int32_t c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); }
+
+static inline bool is_tag_name_char(int32_t c) {
+    return is_letter(c) || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == ':' || c >= 0x80;
+}
+
+// Returns a tag of type END_ if there is no tag name.
+static Tag scan_tag_name(TSLexer *lexer) {
+    Tag tag = {END_, 0};
+    if (!is_letter(lexer->lookahead)) {
+        return tag;
+    }
+
+    char name[sizeof(TAG_TYPES_BY_TAG_NAME[0].tag_name)] = {0};
+    uint32_t hash = 2166136261u; // FNV-1a
+    unsigned length = 0;
+    for (; is_tag_name_char(lexer->lookahead); length++) {
+        int32_t c = lexer->lookahead;
+        if (c >= 'A' && c <= 'Z') {
+            c += 'a' - 'A';
+        }
+        if (length < sizeof(name)) {
+            name[length] = c < 0x80 ? (char)c : '?';
+        }
+        hash = (hash ^ (uint32_t)c) * 16777619u;
         advance(lexer);
     }
-    return tag_name;
+
+    tag.type = length < sizeof(name) ? tag_type_for_name(name) : CUSTOM;
+    if (tag.type == CUSTOM) {
+        tag.name_hash = hash;
+    }
+    return tag;
 }
 
 static bool scan_comment(TSLexer *lexer) {
@@ -168,11 +165,6 @@ static bool scan_raw_text(Scanner *scanner, TSLexer *lexer) {
     return true;
 }
 
-static void pop_tag(Scanner *scanner) {
-    Tag popped_tag = array_pop(&scanner->tags);
-    tag_free(&popped_tag);
-}
-
 static bool scan_implicit_end_tag(Scanner *scanner, TSLexer *lexer) {
     Tag *parent = scanner->tags.size == 0 ? NULL : array_back(&scanner->tags);
 
@@ -182,34 +174,29 @@ static bool scan_implicit_end_tag(Scanner *scanner, TSLexer *lexer) {
         advance(lexer);
     } else {
         if (parent && tag_is_void(parent)) {
-            pop_tag(scanner);
+            (void)array_pop(&scanner->tags);
             lexer->result_symbol = IMPLICIT_END_TAG;
             return true;
         }
     }
 
-    String tag_name = scan_tag_name(lexer);
-    if (tag_name.size == 0 && !lexer->eof(lexer)) {
-        array_delete(&tag_name);
+    Tag next_tag = scan_tag_name(lexer);
+    if (next_tag.type == END_ && !lexer->eof(lexer)) {
         return false;
     }
 
-    Tag next_tag = tag_for_name(tag_name);
-
     if (is_closing_tag) {
         // The tag correctly closes the topmost element on the stack
-        if (scanner->tags.size > 0 && tag_eq(array_back(&scanner->tags), &next_tag)) {
-            tag_free(&next_tag);
+        if (parent && tag_eq(parent, &next_tag)) {
             return false;
         }
 
         // Otherwise, dig deeper and queue implicit end tags (to be nice in
         // the case of malformed HTML)
         for (unsigned i = scanner->tags.size; i > 0; i--) {
-            if (scanner->tags.contents[i - 1].type == next_tag.type) {
-                pop_tag(scanner);
+            if (tag_eq(&scanner->tags.contents[i - 1], &next_tag)) {
+                (void)array_pop(&scanner->tags);
                 lexer->result_symbol = IMPLICIT_END_TAG;
-                tag_free(&next_tag);
                 return true;
             }
         }
@@ -220,24 +207,19 @@ static bool scan_implicit_end_tag(Scanner *scanner, TSLexer *lexer) {
             ((parent->type == HTML || parent->type == HEAD || parent->type == BODY) && lexer->eof(lexer))
         )
     ) {
-        pop_tag(scanner);
+        (void)array_pop(&scanner->tags);
         lexer->result_symbol = IMPLICIT_END_TAG;
-        tag_free(&next_tag);
         return true;
     }
 
-    tag_free(&next_tag);
     return false;
 }
 
 static bool scan_start_tag_name(Scanner *scanner, TSLexer *lexer) {
-    String tag_name = scan_tag_name(lexer);
-    if (tag_name.size == 0) {
-        array_delete(&tag_name);
+    Tag tag = scan_tag_name(lexer);
+    if (tag.type == END_) {
         return false;
     }
-
-    Tag tag = tag_for_name(tag_name);
     array_push(&scanner->tags, tag);
     switch (tag.type) {
         case SCRIPT:
@@ -254,36 +236,28 @@ static bool scan_start_tag_name(Scanner *scanner, TSLexer *lexer) {
 }
 
 static bool scan_end_tag_name(Scanner *scanner, TSLexer *lexer) {
-    String tag_name = scan_tag_name(lexer);
-
-    if (tag_name.size == 0) {
-        array_delete(&tag_name);
+    Tag tag = scan_tag_name(lexer);
+    if (tag.type == END_) {
         return false;
     }
-
-    Tag tag = tag_for_name(tag_name);
     if (scanner->tags.size > 0 && tag_eq(array_back(&scanner->tags), &tag)) {
-        pop_tag(scanner);
+        (void)array_pop(&scanner->tags);
         lexer->result_symbol = END_TAG_NAME;
-    } else {
-        lexer->result_symbol = ERRONEOUS_END_TAG_NAME;
+        return true;
     }
-
-    tag_free(&tag);
+    lexer->result_symbol = ERRONEOUS_END_TAG_NAME;
     return true;
 }
 
 static bool scan_self_closing_tag_delimiter(Scanner *scanner, TSLexer *lexer) {
     advance(lexer);
-    if (lexer->lookahead == '>') {
-        advance(lexer);
-        if (scanner->tags.size > 0) {
-            pop_tag(scanner);
-            lexer->result_symbol = SELF_CLOSING_TAG_DELIMITER;
-        }
-        return true;
+    if (lexer->lookahead != '>' || scanner->tags.size == 0) {
+        return false;
     }
-    return false;
+    advance(lexer);
+    (void)array_pop(&scanner->tags);
+    lexer->result_symbol = SELF_CLOSING_TAG_DELIMITER;
+    return true;
 }
 
 static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
@@ -356,9 +330,6 @@ void tree_sitter_html_external_scanner_deserialize(void *payload, const char *bu
 
 void tree_sitter_html_external_scanner_destroy(void *payload) {
     Scanner *scanner = (Scanner *)payload;
-    for (unsigned i = 0; i < scanner->tags.size; i++) {
-        tag_free(&scanner->tags.contents[i]);
-    }
     array_delete(&scanner->tags);
     ts_free(scanner);
 }
