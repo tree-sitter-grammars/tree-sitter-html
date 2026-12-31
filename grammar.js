@@ -94,7 +94,10 @@ export default grammar({
 
     self_closing_tag: $ => seq(
       '<',
-      alias($._start_tag_name, $.tag_name),
+      alias(
+        choice($._start_tag_name, $._script_start_tag_name, $._style_start_tag_name),
+        $.tag_name,
+      ),
       repeat($.attribute),
       '/>',
     ),
@@ -124,18 +127,29 @@ export default grammar({
 
     attribute_name: _ => /[^<>"'/=\s]+/,
 
-    attribute_value: _ => /[^<>"'=\s]+/,
+    attribute_value: _ => /[^<>"'=\s][^<>"'\s]*/,
 
-    // An entity can be named, numeric (decimal), or numeric (hexacecimal). The
-    // longest entity name is 29 characters long, and the HTML spec says that
-    // no more will ever be added.
-    entity: _ => /&(#([xX][0-9a-fA-F]{1,6}|[0-9]{1,5})|[A-Za-z]{1,30});?/,
+    // Named entities need the semicolon, except for some very common ones.
+    entity: _ => token(choice(
+      /&#([xX][0-9a-fA-F]{1,6}|[0-9]{1,7});?/,
+      /&[A-Za-z][A-Za-z0-9]{1,30};/,
+      /&(amp|copy|gt|lt|nbsp|quot|reg)/,
+    )),
 
     quoted_attribute_value: $ => choice(
       seq('\'', optional(alias(token.immediate(/[^']+/), $.attribute_value)), '\''),
       seq('"', optional(alias(token.immediate(/[^"]+/), $.attribute_value)), '"'),
     ),
 
-    text: _ => /[^<>&\s]([^<>&]*[^<>&\s])?/,
+    // `<` and `&` are text unless they can start a tag or an entity.
+    text: _ => {
+      const char = /[^<&\s]|<+[^<&\sA-Za-z\/!?]|&+[^<&\sA-Za-z#]/;
+      const space = /[<&]*\s/;
+      return token(choice(
+        seq(char, optional(seq(repeat(choice(char, space)), char))),
+        seq(/[<&]+\s/, repeat(choice(char, space)), char),
+        '&',
+      ));
+    },
   },
 });

@@ -21,3 +21,117 @@ Comments in attribute values
     (text)
     (end_tag
       (tag_name))))
+
+==================================
+Unquoted attribute values
+==================================
+
+<a href=/one/?two=3&four=5>Six</a>
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name)
+      (attribute
+        (attribute_name)
+        (attribute_value)))
+    (text)
+    (end_tag
+      (tag_name))))
+
+==================================
+Special characters in text
+==================================
+
+<p>a > b && c < d & e -> f <= 3 <3 &</p><p>& a</p>AT&T &foo > R&amp;D
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name))
+    (text)
+    (text)
+    (end_tag
+      (tag_name)))
+  (element
+    (start_tag
+      (tag_name))
+    (text)
+    (end_tag
+      (tag_name)))
+  (text)
+  (text)
+  (text)
+  (text)
+  (text)
+  (entity)
+  (text))
+
+==================================
+Entities
+==================================
+
+&amp;&lt;b&frac12; &#38; &#x26; &#128512; &CounterClockwiseContourIntegral;
+
+---
+
+(document
+  (entity)
+  (entity)
+  (text)
+  (entity)
+  (entity)
+  (entity)
+  (entity)
+  (entity))
+
+==================================
+Entities without semicolon
+==================================
+
+&lt &gt, &#38 &#x26 &nbsp
+
+---
+
+(document
+  (entity)
+  (entity)
+  (text)
+  (entity)
+  (entity)
+  (entity))
+
+==================================
+Self-closing raw text elements
+==================================
+
+<svg><style/><script href="a.js"/></svg><p>One</p>
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name))
+    (element
+      (self_closing_tag
+        (tag_name)))
+    (element
+      (self_closing_tag
+        (tag_name)
+        (attribute
+          (attribute_name)
+          (quoted_attribute_value
+            (attribute_value)))))
+    (end_tag
+      (tag_name)))
+  (element
+    (start_tag
+      (tag_name))
+    (text)
+    (end_tag
+      (tag_name))))
