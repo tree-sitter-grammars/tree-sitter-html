@@ -89,3 +89,321 @@ Tags are case-insensitive
         (tag_name)))
     (end_tag
       (tag_name))))
+
+==================================
+Void elements have no children
+==================================
+
+<p>One<br>two<!-- three --><input></p><img>
+
+<p>Four</p>
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name))
+    (text)
+    (element
+      (start_tag
+        (tag_name)))
+    (text)
+    (comment)
+    (element
+      (start_tag
+        (tag_name)))
+    (end_tag
+      (tag_name)))
+  (element
+    (start_tag
+      (tag_name)))
+  (element
+    (start_tag
+      (tag_name))
+    (text)
+    (end_tag
+      (tag_name))))
+
+==================================
+Void elements with end tags
+==================================
+
+<p><br></br></p>
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name))
+    (element
+      (start_tag
+        (tag_name)))
+    (erroneous_end_tag
+      (erroneous_end_tag_name))
+    (end_tag
+      (tag_name))))
+
+===================================
+End tags that close nested elements
+===================================
+
+<div><p>One <b>two</div>
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name))
+    (element
+      (start_tag
+        (tag_name))
+      (text)
+      (element
+        (start_tag
+          (tag_name))
+        (text)))
+    (end_tag
+      (tag_name))))
+
+===================================
+P elements closed by block elements
+===================================
+
+<p>One<ul><li>Two</ul><p>Three<table></table><p>Four<div>Five</div>
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name))
+    (text))
+  (element
+    (start_tag
+      (tag_name))
+    (element
+      (start_tag
+        (tag_name))
+      (text))
+    (end_tag
+      (tag_name)))
+  (element
+    (start_tag
+      (tag_name))
+    (text))
+  (element
+    (start_tag
+      (tag_name))
+    (end_tag
+      (tag_name)))
+  (element
+    (start_tag
+      (tag_name))
+    (text))
+  (element
+    (start_tag
+      (tag_name))
+    (text)
+    (end_tag
+      (tag_name))))
+
+=======================================
+Table rows and cells without close tags
+=======================================
+
+<table><tr><td>1<td>2<tr><th>3<td>4</table>
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name))
+    (element
+      (start_tag
+        (tag_name))
+      (element
+        (start_tag
+          (tag_name))
+        (text))
+      (element
+        (start_tag
+          (tag_name))
+        (text)))
+    (element
+      (start_tag
+        (tag_name))
+      (element
+        (start_tag
+          (tag_name))
+        (text))
+      (element
+        (start_tag
+          (tag_name))
+        (text)))
+    (end_tag
+      (tag_name))))
+
+==================================
+Table sections without close tags
+==================================
+
+<table>
+  <thead>
+    <tr><th>One<th>Two
+  <tbody>
+    <tr><td>1<td>2
+    <tr><td>3<td>4
+</table>
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name))
+    (element
+      (start_tag
+        (tag_name))
+      (element
+        (start_tag
+          (tag_name))
+        (element
+          (start_tag
+            (tag_name))
+          (text))
+        (element
+          (start_tag
+            (tag_name))
+          (text))))
+    (element
+      (start_tag
+        (tag_name))
+      (element
+        (start_tag
+          (tag_name))
+        (element
+          (start_tag
+            (tag_name))
+          (text))
+        (element
+          (start_tag
+            (tag_name))
+          (text)))
+      (element
+        (start_tag
+          (tag_name))
+        (element
+          (start_tag
+            (tag_name))
+          (text))
+        (element
+          (start_tag
+            (tag_name))
+          (text))))
+    (end_tag
+      (tag_name))))
+
+===============================================
+OPTION and OPTGROUP elements without close tags
+===============================================
+
+<select>
+  <optgroup label="a"><option>One<option>Two
+  <optgroup label="b"><option>Three
+</select>
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name))
+    (element
+      (start_tag
+        (tag_name)
+        (attribute
+          (attribute_name)
+          (quoted_attribute_value
+            (attribute_value))))
+      (element
+        (start_tag
+          (tag_name))
+        (text))
+      (element
+        (start_tag
+          (tag_name))
+        (text)))
+    (element
+      (start_tag
+        (tag_name)
+        (attribute
+          (attribute_name)
+          (quoted_attribute_value
+            (attribute_value))))
+      (element
+        (start_tag
+          (tag_name))
+        (text)))
+    (end_tag
+      (tag_name))))
+
+==================================
+HEAD element without close tag
+==================================
+
+<html><head><title>One</title><body><p>Two</p></body></html>
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name))
+    (element
+      (start_tag
+        (tag_name))
+      (element
+        (start_tag
+          (tag_name))
+        (text)
+        (end_tag
+          (tag_name))))
+    (element
+      (start_tag
+        (tag_name))
+      (element
+        (start_tag
+          (tag_name))
+        (text)
+        (end_tag
+          (tag_name)))
+      (end_tag
+        (tag_name)))
+    (end_tag
+      (tag_name))))
+
+==================================
+Elements without close tags at EOF
+==================================
+
+<div>
+<ul>
+  <li>One
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name))
+    (element
+      (start_tag
+        (tag_name))
+      (element
+        (start_tag
+          (tag_name))
+        (text)))))
